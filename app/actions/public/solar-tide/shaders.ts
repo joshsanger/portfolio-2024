@@ -365,11 +365,16 @@ void main() {
   float vignette = 1. - .46 * dot(uv - .5, uv - .5);
   vignette *= mix(.42, 1., smoothstep(0., .2, uv.y));
 
-  // On wide home viewports, gently soften the far-left behind the headline so
-  // typography stays crisp without hard mask seams.
-  if (isLost == 0 && screen.x > screen.y * 1.05) {
-    float leftReadability = mix(.38, 1., smoothstep(.02, .48, uv.x));
-    vignette *= leftReadability;
+  // Gently soften the shader behind the hero copy without hard mask seams:
+  // left-side fade on wide screens, bottom-up fade on portrait/mobile screens.
+  if (isLost == 0) {
+    if (screen.x > screen.y * 1.05) {
+      float leftReadability = mix(.38, 1., smoothstep(.02, .48, uv.x));
+      vignette *= leftReadability;
+    } else {
+      float bottomReadability = mix(.28, 1., smoothstep(.1, .6, uv.y));
+      vignette *= bottomReadability;
+    }
   }
 
   outColor = vec4(c * vignette, 1.);

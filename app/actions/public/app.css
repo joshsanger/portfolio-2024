@@ -334,9 +334,15 @@ img {
 .hero-title {
   margin: 0;
   font-weight: 400;
-  font-size: clamp(110px, 8.5vmax, 160px);
+  font-size: clamp(80px, 21vw, 110px);
   line-height: 1;
   text-shadow: 0 4px 36px rgba(0, 0, 0, 0.55);
+}
+
+@media (min-width: 640px) {
+  .hero-title {
+    font-size: clamp(110px, 8.5vmax, 160px);
+  }
 }
 
 .hero-title-line {
