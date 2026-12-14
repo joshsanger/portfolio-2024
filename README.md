@@ -1,40 +1,20 @@
-# Welcome to Remix!
+# Joshua Sanger — Portfolio (Remix 3)
 
-- 📖 [Remix docs](https://remix.run/docs)
+Personal portfolio built with **Remix 3** (`remix@^3.4.0`), featuring a custom interactive **Living ASCII Solar Tide** WebGL2 hero (adapted from `living-ascii` / Afterglow) with Canvas 2D fallback, ASCII word-scramble navigation, and Web Animations slice-glitch interactions.
 
-## Development
-
-Run the dev server:
-
-```shellscript
-npm run dev
-```
-
-## Deployment
-
-First, build your app for production:
+## Commands
 
 ```sh
-npm run build
+npm install
+npm run hmr        # live server + browser component HMR (port 3000)
+npm run dev        # node --watch server (port 3000)
+npm run start      # production server (no build step required)
+npm test           # run Remix tests
+npm run typecheck  # TypeScript check
 ```
 
-Then run the app in production mode:
+## Notes
 
-```sh
-npm start
-```
-
-Now you'll need to pick a host to deploy it to.
-
-### DIY
-
-If you're familiar with deploying Node applications, the built-in Remix app server is production-ready.
-
-Make sure to deploy the output of `npm run build`
-
-- `build/server`
-- `build/client`
-
-## Styling
-
-This template comes with [Tailwind CSS](https://tailwindcss.com/) already configured for a simple default starting experience. You can use whatever css framework you prefer. See the [Vite docs on css](https://vitejs.dev/guide/features.html#css) for more information.
+- Run `curl http://localhost:3000` for the terminal ANSI banner easter egg.
+- Click/tap anywhere on the hero canvas to send an expanding ASCII wave pulse across the 3D tide, and move the cursor for subtle parallax.
+- Respects `prefers-reduced-motion: reduce`.
