@@ -3,8 +3,8 @@ import { componentHmr } from 'remix/component-hmr/assets'
 
 const rootDir = process.cwd()
 const nodeEnv = process.env.NODE_ENV ?? 'development'
-const isDevelopment = nodeEnv === 'development'
-const isProduction = nodeEnv === 'production'
+const isProduction = nodeEnv === 'production' || Boolean(process.env.VERCEL)
+const isDevelopment = !isProduction && nodeEnv === 'development'
 const isHmr = Boolean(isDevelopment && process.env.REMIX_NODE_HMR)
 
 export const assets = createAssetServer({
