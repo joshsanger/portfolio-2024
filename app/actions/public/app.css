@@ -124,8 +124,14 @@ img {
   width: 100%;
   height: 6.25rem;
   z-index: 20;
+  pointer-events: none;
   opacity: 0;
   animation: fade-in 1s 0s forwards ease-in;
+}
+
+.site-header a,
+.site-header button {
+  pointer-events: auto;
 }
 
 .header-inner {
@@ -500,6 +506,28 @@ img {
 
 .solar-tide-canvas.is-ready {
   opacity: 1;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .hero-section,
+  .lost-section {
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .hero-section a,
+  .hero-section button,
+  .hero-section .magnetic-pill,
+  .lost-section a,
+  .lost-section button {
+    pointer-events: auto;
+  }
+
+  .solar-tide-canvas {
+    pointer-events: auto;
+    touch-action: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

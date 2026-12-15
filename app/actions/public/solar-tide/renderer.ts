@@ -1,7 +1,9 @@
-// WebGL2 instanced Gaussian splat renderer for Solar Tide (adapted from living-ascii).
+// WebGL2 batched Gaussian splat renderer for Solar Tide (ported from ascii-splats).
 
 import { getSunConfig, sunDrop, type HeroVariant } from './field.ts'
+import { createGalleryBuffer } from './gallery-buffer.ts'
 import { letterCount, smoothAtlas, smoothEm, splatAtlas } from './glyphs.ts'
+import { createPulseTarget, PICK_FRAG, PULSE_VERT } from './pulse.ts'
 import { FULLSCREEN_VERT, PRINT_FRAG, SKY_FRAG, SPLAT_FRAG, SPLAT_VERT } from './shaders.ts'
 
 export const MAX_PULSES = 6
@@ -15,6 +17,7 @@ export interface RenderState {
   radius: number
   typeMix: number
   pulses: Float32Array
+  pulseVersions: Uint32Array
   variant: HeroVariant
 }
 
@@ -97,9 +100,26 @@ function uploadFontTexture(
 }
 
 export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRenderer {
-  let field = createProgram(gl, SPLAT_VERT, SPLAT_FRAG)
+  let fieldVs = SPLAT_VERT.replace('// @pulse', PULSE_VERT)
+  let field = createProgram(gl, fieldVs, SPLAT_FRAG)
   let sky = createProgram(gl, FULLSCREEN_VERT, SKY_FRAG)
   let print = createProgram(gl, FULLSCREEN_VERT, PRINT_FRAG)
+  let picker: ProgramBundle | null = null
+
+  function getPickProgram(): ProgramBundle {
+    if (!picker) {
+      let pickVs = fieldVs.replace('#version 300 es', '#version 300 es\n#define PICK')
+      picker = createProgram(gl, pickVs, PICK_FRAG)
+    }
+    return picker
+  }
+
+  let pulseTarget = createPulseTarget(gl, MAX_PULSES)
+  let emptyHit = new Uint32Array(4)
+  let lastPulseVersions = new Uint32Array(MAX_PULSES)
+  let lastPulseAges = new Float32Array(MAX_PULSES).fill(Infinity)
+  let lastPulseX = new Float32Array(MAX_PULSES).fill(Number.NaN)
+  let lastPulseY = new Float32Array(MAX_PULSES).fill(Number.NaN)
 
   let target = gl.createFramebuffer()
   let image = gl.createTexture()
@@ -117,16 +137,11 @@ export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRender
 
   gl.useProgram(field.handle)
   gl.uniform1i(field.uniforms.lettering, 1)
+  gl.uniform1i(field.uniforms.pulseHits, 5)
 
   let vao = gl.createVertexArray()
   gl.bindVertexArray(vao)
-  let buffer = gl.createBuffer()
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-  for (let i = 0; i < 4; i++) {
-    gl.enableVertexAttribArray(i)
-    gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 64, i * 16)
-    gl.vertexAttribDivisor(i, 1)
-  }
+  let gallery = createGalleryBuffer(gl)
   gl.bindVertexArray(null)
 
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -155,6 +170,8 @@ export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRender
     canvas.width = nextW
     canvas.height = nextH
     gl.viewport(0, 0, nextW, nextH)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, image)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, nextW, nextH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
   }
 
@@ -162,11 +179,23 @@ export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRender
     if (current === data) return
     current = data
     total = data.length / 16
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+    lastPulseVersions.fill(0)
+    lastPulseAges.fill(Infinity)
+    gallery.upload(data)
   }
 
-  function draw({ yaw, pitch, dolly, time, opening, radius, typeMix, pulses, variant }: RenderState) {
+  function draw({
+    yaw,
+    pitch,
+    dolly,
+    time,
+    opening,
+    radius,
+    typeMix,
+    pulses,
+    pulseVersions,
+    variant,
+  }: RenderState) {
     let a = Math.cos(yaw)
     let b = Math.sin(yaw)
     let c = Math.cos(pitch)
@@ -189,8 +218,65 @@ export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRender
       return u
     }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target)
+    function drawField(pass: ProgramBundle, pickX?: number, pickY?: number) {
+      gl.bindVertexArray(vao)
+      let u = use(pass)
+      gl.uniform3f(u.sun, sun.x, sun.y - drop, sun.z)
+      gl.uniform1i(u.letterCount, letterCount)
+      gl.uniform1i(u.isLost, isLost)
+      if (pickX !== undefined && pickY !== undefined) {
+        gl.uniform2f(u.pickPulse, pickX, pickY)
+      } else {
+        gl.uniform4fv(u['pulses[0]'] ?? u.pulses, pulses)
+      }
+      gl.uniform1f(u.time, time)
+      gl.uniform1f(u.opening, opening)
+      gl.uniform1f(u.sunDrop, drop)
+      gl.uniform1f(u.radius, radius)
+      gl.uniform1f(u.typeMix, typeMix)
+      gallery.draw(u, total)
+    }
+
     gl.disable(gl.BLEND)
+
+    // Re-pick on the GPU only when a pulse slot newly starts, keeping each
+    // click/hover anchored in 3D space across camera parallax and animation.
+    let pickedAny = false
+    for (let i = 0; i < MAX_PULSES; i++) {
+      let base = i * 4
+      let px = pulses[base]
+      let py = pulses[base + 1]
+      let age = pulses[base + 2]
+      let version = pulseVersions[i]
+      let needsPick =
+        age >= 0 &&
+        age < 2.4 &&
+        (version !== lastPulseVersions[i] ||
+          age < lastPulseAges[i] ||
+          px !== lastPulseX[i] ||
+          py !== lastPulseY[i])
+      if (needsPick) {
+        if (!pickedAny) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, pulseTarget.framebuffer)
+          gl.enable(gl.SCISSOR_TEST)
+          pickedAny = true
+        }
+        gl.viewport(i, 0, 1, 1)
+        gl.scissor(i, 0, 1, 1)
+        gl.clearBufferuiv(gl.COLOR, 0, emptyHit)
+        drawField(getPickProgram(), px, py)
+      }
+      lastPulseVersions[i] = version
+      lastPulseX[i] = px
+      lastPulseY[i] = py
+      lastPulseAges[i] = age >= 0 ? age : Infinity
+    }
+    if (pickedAny) {
+      gl.disable(gl.SCISSOR_TEST)
+      gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target)
     gl.bindVertexArray(null)
 
     let bg = use(sky)
@@ -199,22 +285,13 @@ export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRender
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
     gl.enable(gl.BLEND)
-    gl.bindVertexArray(vao)
-    let u = use(field)
-    gl.uniform3f(u.sun, sun.x, sun.y - drop, sun.z)
-    gl.uniform1i(u.letterCount, letterCount)
-    gl.uniform1i(u.isLost, isLost)
-    gl.uniform4fv(u['pulses[0]'] ?? u.pulses, pulses)
-    gl.uniform1f(u.time, time)
-    gl.uniform1f(u.opening, opening)
-    gl.uniform1f(u.sunDrop, drop)
-    gl.uniform1f(u.radius, radius)
-    gl.uniform1f(u.typeMix, typeMix)
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, total)
+    drawField(field)
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.disable(gl.BLEND)
     gl.bindVertexArray(null)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, image)
     gl.generateMipmap(gl.TEXTURE_2D)
 
     let composite = use(print)
@@ -225,13 +302,15 @@ export function createWebGLRenderer(gl: WebGL2RenderingContext): SolarTideRender
 
   function dispose() {
     gl.deleteProgram(field.handle)
+    if (picker) gl.deleteProgram(picker.handle)
     gl.deleteProgram(sky.handle)
     gl.deleteProgram(print.handle)
     gl.deleteFramebuffer(target)
     gl.deleteTexture(image)
     gl.deleteTexture(bitmapTex)
     gl.deleteTexture(smoothTex)
-    gl.deleteBuffer(buffer)
+    gallery.dispose()
+    pulseTarget.dispose()
     gl.deleteVertexArray(vao)
   }
 

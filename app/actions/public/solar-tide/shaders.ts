@@ -1,5 +1,6 @@
-// WebGL2 GLSL shaders adapted from living-ascii (Afterglow, MIT License)
-// Streamlined and color-graded for the portfolio's Solar Tide spin.
+// WebGL2 GLSL shaders adapted from ascii-splats (MIT License)
+// Ported with batched RGBA32F quad fetching, 3D depth-anchored click ripples,
+// enhanced solar crest reflections, and portfolio Solar Tide variants + seabirds.
 
 export const FULLSCREEN_VERT = `#version 300 es
 void main() {
@@ -8,10 +9,9 @@ void main() {
 
 export const SPLAT_VERT = `#version 300 es
 precision highp float;
-layout(location=0) in vec4 mean;
-layout(location=1) in vec4 axis;
-layout(location=2) in vec4 albedo;
-layout(location=3) in vec4 params;
+
+uniform highp sampler2D worldRecords;
+uniform int total;
 
 uniform mat3 view;
 uniform vec3 eye;
@@ -29,8 +29,22 @@ flat out float blur, kind;
 flat out int glyph;
 
 const float PI = 3.14159265;
+// @pulse
 
 void main() {
+  int col = gl_VertexID / 4;
+  int id = gl_InstanceID * 512 + col;
+  if (id >= total) {
+    gl_Position = vec4(2., 2., 2., 1.);
+    return;
+  }
+
+  ivec2 base = ivec2((id % 512) * 4, id / 512);
+  vec4 mean = texelFetch(worldRecords, base, 0);
+  vec4 axis = texelFetchOffset(worldRecords, base, 0, ivec2(1, 0));
+  vec4 albedo = texelFetchOffset(worldRecords, base, 0, ivec2(2, 0));
+  vec4 params = texelFetchOffset(worldRecords, base, 0, ivec2(3, 0));
+
   vec3 point = mean.xyz;
   kind = mean.w;
   float t = params.x, layer = params.y, seed = params.z;
@@ -68,7 +82,7 @@ void main() {
     float cycle = floor(clock / period);
     float elapsed = mod(clock, period);
     if (elapsed > flightDur || opening < .55) {
-      gl_Position = vec4(2., 2., 0., 1.);
+      gl_Position = vec4(2., 2., 2., 1.);
       return;
     }
 
@@ -150,7 +164,7 @@ void main() {
 
   vec3 c = view * (point - eye);
   if (c.z < .28) {
-    gl_Position = vec4(2., 2., 0., 1.);
+    gl_Position = vec4(2., 2., 2., 1.);
     return;
   }
 
@@ -158,6 +172,7 @@ void main() {
   vec2 nd = c.xy / c.z;
 
   float ring = 0.;
+#ifndef PICK
   vec2 pulseShift = vec2(0.);
   for (int i = 0; i < 6; i++) {
     vec4 p = pulses[i];
@@ -166,25 +181,33 @@ void main() {
       float spread = mix(.24, .52, strength);
       float tighten = mix(28., 17., strength);
       float decay = mix(3.6, 1.48, strength);
-      vec2 offset = nd * focal - p.xy;
-      float r = length(offset);
+      vec2 offset;
+      float r = pulseRadius(i, point, nd, p.xy, offset);
       float w = (r - p.z * spread) * tighten;
       float waveRing = exp(-w * w - p.z * decay) * smoothstep(0., .12, p.z) * strength;
       ring += waveRing;
-      pulseShift += waveRing * (offset / max(.01, r) * .054 + vec2(seed - .5, seed * .8) * .115) / focal;
+      pulseShift += waveRing * (offset / max(.01, length(offset)) * .054 + vec2(seed - .5, seed * .8) * .115) / focal;
     }
   }
   nd += pulseShift;
+#endif
 
   // Tightly bound projected splat before covariance projection to cull offscreen splats early.
   float birdRadiusMul = kind == 4. ? .62 : 1.;
   float sigma = axis.w * radius * birdRadiusMul * f;
   float coc = .42 + max(0., (.24 / c.z - .069) * screen.y * .037);
   vec2 bound = 2.68 * (sigma * params.w * (1. + abs(nd)) + coc);
-  if (any(greaterThan(abs(nd) * (screen.y * focal), screen * .5 + bound))) {
-    gl_Position = vec4(2., 2., 0., 1.);
+#ifdef PICK
+  if (any(greaterThan(abs(nd * focal - pickPulse) * screen.y, bound + 1.))) {
+    gl_Position = vec4(2., 2., 2., 1.);
     return;
   }
+#else
+  if (any(greaterThan(abs(nd) * (screen.y * focal), screen * .5 + bound))) {
+    gl_Position = vec4(2., 2., 2., 1.);
+    return;
+  }
+#endif
 
   vec3 tv = view * normalize(tangent);
   vec2 ju = tv.xy - nd * tv.z;
@@ -205,9 +228,14 @@ void main() {
   texelScale = clamp(radii.y * .245, 1., 5.5);
   // Activate smooth 64x64 Bezier vector lettering directly by glyph size (even at default zoom)
   letterLOD = vec2(smoothstep(2., 4.8, radii.y), max(0., log2(24. / radii.y)));
-  local = (vec2(gl_VertexID % 2, gl_VertexID / 2) * 2. - 1.) * 1.89;
+  local = (vec2(gl_VertexID % 2, (gl_VertexID % 4) / 2) * 2. - 1.) * 1.89;
   vec2 pos = nd * screen.y * focal + mat2(major, minor) * (radii * local);
+#ifdef PICK
+  hitDepth = c.z;
+  gl_Position = vec4(2. * (pos - pickPulse * screen.y), 0., 1.);
+#else
   gl_Position = vec4(2. * pos / screen, 0., 1.);
+#endif
 
   glyph = int(fract(seed * 354.3) * float(letterCount));
   if (seed < .15) {
@@ -236,6 +264,11 @@ void main() {
     vec2 skyPos = point.xy / point.z - sun.xy / sun.z;
     float haze = exp(-5.2 * length(skyPos)) * smoothstep(3., 26., point.z);
     tint.rgb += (isLost == 1 ? vec3(.52, .32, .82) : vec3(1., .36, .52)) * haze;
+    // Traveling solar/lunar reflection across the wave crests (from ascii-splats)
+    float crestGlint = pow(.5 + .5 * cos(phase * 2.2 - time * 1.17 * speedMul + layer), 8.);
+    float sunPath = skyPos.x + .08 * sin(time * .65 + layer + 9. * t);
+    vec3 glintCol = isLost == 1 ? vec3(.48, .36, .76) : vec3(.78, .38, .32);
+    tint.rgb += glintCol * exp(-16. * sunPath * sunPath - 8. * t) * crestGlint * smoothstep(0., 1.7, time);
   }
   if (kind == 2. || kind == 3.) {
     tint.a *= .75 + .25 * shimmer;

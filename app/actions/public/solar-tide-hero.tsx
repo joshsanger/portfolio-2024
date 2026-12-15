@@ -31,9 +31,32 @@ export const SolarTideHero = clientEntry(
             if (!(canvas instanceof HTMLCanvasElement)) return
 
             let reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+            let clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value))
+            let orbit = { yaw: 0, pitch: 0, dolly: 0 }
+            let parallax = { yaw: 0, pitch: 0 }
             let targetCamera = { yaw: 0, pitch: 0, dolly: 0 }
+            let pointers = new Map<number, { x: number; y: number }>()
             let pulses = new Float32Array(MAX_PULSES * 4)
+            let pulseVersions = new Uint32Array(MAX_PULSES)
             for (let i = 0; i < MAX_PULSES; i++) pulses[i * 4 + 2] = 3
+
+            function syncCamera() {
+              let aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight)
+              let reach = Math.min(0.29, Math.max(0.2, aspect * 0.32))
+              targetCamera.yaw = clamp(orbit.yaw + parallax.yaw, -reach, reach)
+              targetCamera.pitch = clamp(orbit.pitch + parallax.pitch, -0.108, 0.085)
+              targetCamera.dolly = clamp(orbit.dolly, -1.5, 6.5)
+            }
+
+            function moveOrbit(dx: number, dy: number, zoom: number) {
+              let aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight)
+              let reach = Math.min(0.29, Math.max(0.2, aspect * 0.32))
+              orbit.yaw = clamp(orbit.yaw + dx, -reach, reach)
+              orbit.pitch = clamp(orbit.pitch + dy, -0.108, 0.085)
+              orbit.dolly = clamp(orbit.dolly + zoom, -1.5, 6.5)
+              syncCamera()
+              invalidate()
+            }
 
             let state: RenderState = {
               yaw: 0,
@@ -44,6 +67,7 @@ export const SolarTideHero = clientEntry(
               radius: 1,
               typeMix: 1,
               pulses,
+              pulseVersions,
               variant,
             }
 
@@ -146,6 +170,7 @@ export const SolarTideHero = clientEntry(
               state.pulses[base + 1] = 0.5 - y / h
               state.pulses[base + 2] = 0
               state.pulses[base + 3] = intensity
+              state.pulseVersions[slot] = (state.pulseVersions[slot] + 1) >>> 0
               invalidate()
             }
 
@@ -185,7 +210,8 @@ export const SolarTideHero = clientEntry(
                 }
               }
 
-              let inertia = reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 3.8)
+              let inertiaRate = pointers.size > 0 ? 10 : 3.8
+              let inertia = reducedMotion.matches ? 1 : 1 - Math.exp(-dt * inertiaRate)
               for (let key of ['yaw', 'pitch', 'dolly'] as const) {
                 let diff = targetCamera[key] - state[key]
                 if (!diff) continue
@@ -237,32 +263,63 @@ export const SolarTideHero = clientEntry(
               invalidate()
             }
 
-            // Subtle pointer parallax across the hero
+            // Touch/drag orbit + pinch-to-zoom (and subtle mouse hover parallax) + 3D click/tap pulses
+            let travel = 0
+            let canDragOrbit = false
+
+            function pinchDistance() {
+              let [a, b] = pointers.values()
+              if (!a || !b) return 0
+              return Math.hypot(a.x - b.x, a.y - b.y)
+            }
+
             window.addEventListener(
-              'pointermove',
+              'pointerdown',
               (event) => {
-                if (reducedMotion.matches) return
-                let nx = event.clientX / Math.max(1, window.innerWidth) - 0.5
-                let ny = event.clientY / Math.max(1, window.innerHeight) - 0.5
-                targetCamera.yaw = -nx * 0.06
-                targetCamera.pitch = ny * 0.035
-                invalidate()
+                if (event.button !== 0 || pointers.size >= 2) return
+                let target = event.target as HTMLElement | null
+                if (target?.closest('a, button, input, nav')) return
+                pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+                travel = pointers.size > 1 ? Infinity : 0
+                canDragOrbit =
+                  event.pointerType !== 'mouse' || !target?.closest('h1, p, span')
               },
               { passive: true, signal },
             )
 
-            // 1:1 Solar Tide click/tap pulse effect (fires on clean click/tap outside links/buttons)
-            let downPointer: { id: number; x: number; y: number } | null = null
             window.addEventListener(
-              'pointerdown',
+              'pointermove',
               (event) => {
-                if (event.button !== 0) return
-                let target = event.target as HTMLElement | null
-                if (target?.closest('a, button, input, nav')) {
-                  downPointer = null
+                if (reducedMotion.matches) return
+                let prev = pointers.get(event.pointerId)
+                if (prev) {
+                  let before = pointers.size === 2 ? pinchDistance() : 0
+                  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+                  if (before) {
+                    let after = pinchDistance()
+                    if (after > 0) moveOrbit(0, 0, 8 * Math.log(Math.max(1, after) / before))
+                    return
+                  }
+                  let dx = event.clientX - prev.x
+                  let dy = event.clientY - prev.y
+                  travel += Math.hypot(dx, dy)
+                  if (canDragOrbit) {
+                    moveOrbit(
+                      (-dx * 0.86) / Math.max(1, canvas.clientWidth),
+                      (dy * 0.48) / Math.max(1, canvas.clientHeight),
+                      0,
+                    )
+                  }
                   return
                 }
-                downPointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
+                if (event.pointerType === 'mouse') {
+                  let nx = event.clientX / Math.max(1, window.innerWidth) - 0.5
+                  let ny = event.clientY / Math.max(1, window.innerHeight) - 0.5
+                  parallax.yaw = -nx * 0.06
+                  parallax.pitch = ny * 0.035
+                  syncCamera()
+                  invalidate()
+                }
               },
               { passive: true, signal },
             )
@@ -270,12 +327,20 @@ export const SolarTideHero = clientEntry(
             window.addEventListener(
               'pointerup',
               (event) => {
-                if (!downPointer || downPointer.id !== event.pointerId) return
-                let travel = Math.hypot(event.clientX - downPointer.x, event.clientY - downPointer.y)
-                downPointer = null
-                if (travel < 6) {
+                if (!pointers.has(event.pointerId)) return
+                let shouldPulse = travel < 6
+                pointers.delete(event.pointerId)
+                if (shouldPulse) {
                   triggerPulse(event.clientX, event.clientY)
                 }
+              },
+              { passive: true, signal },
+            )
+
+            window.addEventListener(
+              'pointercancel',
+              (event) => {
+                pointers.delete(event.pointerId)
               },
               { passive: true, signal },
             )

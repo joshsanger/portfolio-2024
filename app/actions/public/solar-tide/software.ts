@@ -1,8 +1,16 @@
-// Canvas 2D software fallback for browsers without WebGL2 (adapted from living-ascii).
+// Canvas 2D software fallback for browsers without WebGL2 (ported from ascii-splats).
+// Supports 3D depth-anchored click/tap picking across all concurrent pulse slots.
 
 import { getSunConfig, sunDrop } from './field.ts'
 import { letterCount, splatAtlas } from './glyphs.ts'
-import type { RenderState, SolarTideRenderer } from './renderer.ts'
+import { MAX_PULSES, type RenderState, type SolarTideRenderer } from './renderer.ts'
+
+interface PulseHit {
+  x: number
+  y: number
+  z: number
+  scale: number
+}
 
 function smoothstep(start: number, end: number, value: number): number {
   let u = Math.max(0, Math.min(1, (value - start) / (end - start)))
@@ -73,6 +81,12 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
   let texture: HTMLCanvasElement | null = null
   let lastMix = -1
 
+  let hits: (PulseHit | null)[] = Array.from({ length: MAX_PULSES }, () => null)
+  let lastPulseVersions = new Uint32Array(MAX_PULSES)
+  let lastPulseAges = new Float32Array(MAX_PULSES).fill(Infinity)
+  let lastPulseX = new Float32Array(MAX_PULSES).fill(Number.NaN)
+  let lastPulseY = new Float32Array(MAX_PULSES).fill(Number.NaN)
+
   function resize() {
     let cw = Math.max(1, canvas.clientWidth)
     let ch = Math.max(1, canvas.clientHeight)
@@ -81,9 +95,38 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
     height = canvas.height = Math.max(1, Math.round(ch * ratio))
   }
 
-  function draw({ yaw, pitch, dolly, time, opening, radius, typeMix, pulses, variant }: RenderState) {
-    if (!ctx) return
-    if (typeMix !== lastMix || !texture) {
+  function draw(state: RenderState) {
+    let { pulses, pulseVersions } = state
+    for (let i = 0; i < MAX_PULSES; i++) {
+      let base = i * 4
+      let px = pulses[base]
+      let py = pulses[base + 1]
+      let age = pulses[base + 2]
+      let version = pulseVersions[i]
+      if (
+        age >= 0 &&
+        age < 2.4 &&
+        (version !== lastPulseVersions[i] ||
+          age < lastPulseAges[i] ||
+          px !== lastPulseX[i] ||
+          py !== lastPulseY[i])
+      ) {
+        hits[i] = project(state, i)
+      }
+      lastPulseVersions[i] = version
+      lastPulseX[i] = px
+      lastPulseY[i] = py
+      lastPulseAges[i] = age >= 0 ? age : Infinity
+    }
+    project(state, -1)
+  }
+
+  function project(state: RenderState, pickingSlot: number): PulseHit | null {
+    if (!ctx) return null
+    let { yaw, pitch, dolly, time, opening, radius, typeMix, pulses, variant } = state
+    let picking = pickingSlot >= 0
+
+    if (!picking && (typeMix !== lastMix || !texture)) {
       lastMix = typeMix
       texture = buildSprites(typeMix, glyphs)
     }
@@ -99,23 +142,32 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
     let sun = getSunConfig(aspect, variant)
     let drop = sunDrop(opening, sun.y)
 
-    let sd = a * c * (sun.z - pivot) + (sun.y - drop) * d + dist
-    let sx = width / 2 + ((a * sun.x - b * (sun.z - pivot)) * focal) / sd
-    let sy = height / 2 - (((sun.y - drop) * c - a * d * (sun.z - pivot)) * focal) / sd
+    if (!picking) {
+      let sd = a * c * (sun.z - pivot) + (sun.y - drop) * d + dist
+      let sx = width / 2 + ((a * sun.x - b * (sun.z - pivot)) * focal) / sd
+      let sy = height / 2 - (((sun.y - drop) * c - a * d * (sun.z - pivot)) * focal) / sd
 
-    let sky = ctx.createRadialGradient(sx, sy, 0, sx, sy, focal * 0.72)
-    let stops =
-      variant === 'home'
-        ? ['#ffc2a8', '#f05a7e', '#4d1a3d', '#1c0e29', '#090612']
-        : ['#d4b8ff', '#7d52b8', '#2a164a', '#120c29', '#060512']
-    stops.forEach((color, idx) => sky.addColorStop([0, 0.17, 0.34, 0.62, 1][idx], color))
-    ctx.fillStyle = sky
-    ctx.fillRect(0, 0, width, height)
+      let sky = ctx.createRadialGradient(sx, sy, 0, sx, sy, focal * 0.72)
+      let stops =
+        variant === 'home'
+          ? ['#ffc2a8', '#f05a7e', '#4d1a3d', '#1c0e29', '#090612']
+          : ['#d4b8ff', '#7d52b8', '#2a164a', '#120c29', '#060512']
+      stops.forEach((color, idx) => sky.addColorStop([0, 0.17, 0.34, 0.62, 1][idx], color))
+      ctx.fillStyle = sky
+      ctx.fillRect(0, 0, width, height)
+    }
 
-    // Stride slightly on software fallback for smooth frame rate (keep bird splats intact)
-    for (let i = 0; i < data.length; i += 16) {
+    let count = data.length / 16
+    let pickX = picking ? pulses[pickingSlot * 4] : 0
+    let pickY = picking ? pulses[pickingSlot * 4 + 1] : 0
+
+    for (let k = 0; k < count; k++) {
+      let idx = picking ? count - 1 - k : k
+      let i = idx * 16
       let kind = data[i + 3]
-      if (kind !== 4 && ((i / 16) & 1) === 1) continue
+      // Stride slightly on software fallback for smooth frame rate (keep bird splats intact)
+      if (kind !== 4 && (idx & 1) === 1) continue
+
       let x = data[i]
       let y = data[i + 1]
       let z = data[i + 2]
@@ -123,6 +175,7 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
       let layer = data[i + 13]
       let t = data[i + 12]
       let phase = (x / z) * 8 + layer * 2.3 + t * 5
+      let reveal = 1
 
       if (kind === 4) {
         let period = 24
@@ -177,6 +230,10 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
         x = birdX + lx * dir * birdScale
         y = birdY + (ly * cb + lz * sb) * birdScale
         z = baseZ + oz + (lz * cb - ly * sb) * birdScale
+        reveal =
+          smoothstep(0, 0.1, progress) *
+          (1 - smoothstep(0.9, 1, progress)) *
+          smoothstep(0.55, 1, opening)
       }
 
       if (opening < 1) {
@@ -192,6 +249,10 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
         x += z * 0.021 * Math.sin(time * 0.36 + layer + t * 4 + phase * 0.26)
       }
 
+      let px = x
+      let py = y
+      let pz = z
+
       let dz = z - pivot
       let cz = b * c * x + d * y + a * c * dz + dist
       if (cz < 0.35) continue
@@ -204,16 +265,27 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
       if (w < 1.2 || Math.abs(u) > width * 0.56 || Math.abs(v) > height * 0.56) continue
       let h = w / data[i + 15]
 
-      for (let p = 0; p < pulses.length; p += 4) {
+      if (picking) {
+        let dx = (u - pickX * height) / w
+        let dy = (v - pickY * height) / h
+        if (reveal * data[i + 11] * Math.exp(-9 * (dx * dx + dy * dy)) >= 0.16) {
+          return { x: px, y: py, z: pz, scale: focal / (height * cz) }
+        }
+        continue
+      }
+
+      for (let slot = 0; slot < MAX_PULSES; slot++) {
+        let p = slot * 4
         let age = pulses[p + 2]
         if (age < 0 || age >= 2.4) continue
         let strength = Math.max(0, Math.min(1, pulses[p + 3]))
         let spread = 0.24 + (0.52 - 0.24) * strength
         let tighten = 28 + (17 - 28) * strength
         let decay = 3.6 + (1.48 - 3.6) * strength
-        let dx = u / height - pulses[p]
-        let dy = v / height - pulses[p + 1]
-        let r = Math.hypot(dx, dy)
+        let origin = hits[slot]
+        let r = origin
+          ? Math.hypot(px - origin.x, py - origin.y, pz - origin.z) * origin.scale
+          : Math.hypot(u / height - pulses[p], v / height - pulses[p + 1])
         let amount =
           height * Math.exp(-(((r - age * spread) * tighten) ** 2) - age * decay) * strength
         u += amount * (seed - 0.5) * 0.11
@@ -230,31 +302,39 @@ export function createSoftwareRenderer(canvas: HTMLCanvasElement): SolarTideRend
           ? letterCount + Math.floor((16 * seed) / 0.15)
           : Math.floor(((seed * 354.3) % 1) * letterCount)
 
-      ctx.globalAlpha = data[i + 11]
-      ctx.drawImage(
-        texture,
-        (warmBank + light) * side,
-        ch * side,
-        side,
-        side,
-        width / 2 + u - w / 2,
-        height / 2 - v - h / 2,
-        w,
-        h,
-      )
+      ctx.globalAlpha = Math.min(1, reveal * data[i + 11])
+      if (texture) {
+        ctx.drawImage(
+          texture,
+          (warmBank + light) * side,
+          ch * side,
+          side,
+          side,
+          width / 2 + u - w / 2,
+          height / 2 - v - h / 2,
+          w,
+          h,
+        )
+      }
     }
-    ctx.globalAlpha = 1
+
+    if (!picking) ctx.globalAlpha = 1
+    return null
   }
 
   return {
     resize,
     upload(field) {
+      lastPulseVersions.fill(0)
+      lastPulseAges.fill(Infinity)
+      hits.fill(null)
       data = field
     },
     draw,
     dispose() {
       data = new Float32Array(0)
       texture = null
+      hits.fill(null)
     },
     get count() {
       return data.length / 16

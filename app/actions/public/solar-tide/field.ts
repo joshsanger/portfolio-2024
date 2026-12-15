@@ -81,10 +81,47 @@ function profile(knots: number[], u: number): number {
   return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
 }
 
-function depthOrder(data: Float64Array, count: number): Float32Array {
-  let indices = new Uint32Array(count)
-  for (let i = 0; i < count; i++) indices[i] = i
-  indices.sort((a, b) => data[b * 16 + 2] - data[a * 16 + 2])
+// Stable radix sort of finite Float32 depths (ported from ascii-splats).
+// Flip positive bits for descending order; negatives already sort by magnitude.
+function depthIndices(depth: Float32Array, count: number, stride: number, offset: number): Uint32Array {
+  let bits = new Uint32Array(depth.buffer, depth.byteOffset, depth.length)
+  let keys = new Uint32Array(count)
+  let src = new Uint32Array(count)
+  let dst = new Uint32Array(count)
+  for (let i = 0, j = offset; i < count; i++, j += stride) {
+    let word = depth[j] === 0 ? 0 : bits[j] // +0 and -0 tie
+    keys[i] = word ^ (word >>> 31 ? 0 : 0x7fffffff)
+    src[i] = i
+  }
+  let bins = new Uint32Array(2048)
+  for (let shift = 0; shift < 32; shift += 11) {
+    bins.fill(0)
+    for (let i = 0; i < count; i++) bins[(keys[i] >>> shift) & 2047]++
+    let cursor = 0
+    for (let i = 0; i < bins.length; i++) {
+      let size = bins[i]
+      bins[i] = cursor
+      cursor += size
+    }
+    for (let i = 0; i < count; i++) {
+      let id = src[i]
+      dst[bins[(keys[id] >>> shift) & 2047]++] = id
+    }
+    ;[src, dst] = [dst, src]
+  }
+  return src
+}
+
+export function depthOrder(data: Float32Array | Float64Array, count: number): Float32Array {
+  let indices: Uint32Array
+  if (data instanceof Float32Array) {
+    indices = depthIndices(data, count, 16, 2)
+  } else {
+    // Solar Tide's near-coincident flecks require double precision.
+    indices = new Uint32Array(count)
+    for (let i = 0; i < count; i++) indices[i] = i
+    indices.sort((a, b) => data[b * 16 + 2] - data[a * 16 + 2])
+  }
   let result = new Float32Array(count * 16)
   for (let i = 0; i < count; i++) {
     let src = indices[i] * 16

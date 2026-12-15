@@ -53,6 +53,8 @@ describe('portfolio router', () => {
       '/assets/app/actions/public/entry.ts',
       '/assets/app/actions/public/solar-tide-hero.tsx',
       '/assets/app/actions/public/solar-tide/field.worker.ts',
+      '/assets/app/actions/public/solar-tide/gallery-buffer.ts',
+      '/assets/app/actions/public/solar-tide/pulse.ts',
       '/assets/app/actions/public/word-scramble.tsx',
       '/assets/app/actions/public/hover-glitch.tsx',
       '/assets/app/actions/public/magnetic-pill.tsx',
